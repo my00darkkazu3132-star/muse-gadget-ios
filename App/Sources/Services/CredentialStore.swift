@@ -346,6 +346,169 @@ final class MuseVoiceOutboxStore {
 #endif
 
 
+
+/// One-shot import of a pairing created by the Linux Gadget SDK.
+///
+/// The user stages `Documents/muse-pairing-import.json` through Files/file sharing:
+/// `{ "identity": { "mac": "..." }, "pairing": { ...pairing.json... },
+///    "sdk_token": "..." }`.
+/// This runs before the device identity is loaded, so the imported identity and
+/// credentials become the app's pairing atomically enough for a retry: the staged
+/// file is removed only after every Keychain/defaults write has been verified, and
+/// a malformed file is left in place untouched. Secret values are never logged.
+enum StagedPairingImport {
+    static let fileName = "muse-pairing-import.json"
+    private static let identityDefaultsKey = "MuseGadgetLegacy.deviceIdentity.v1"
+    private static let sdkTokenPattern = try! NSRegularExpression(
+        pattern: #"^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"#
+    )
+
+    private struct ImportFile: Decodable {
+        struct Identity: Decodable { let mac: String }
+        struct Pairing: Decodable {
+            let accessToken: String
+            let refreshToken: String
+            let username: String
+            let apiURL: String
+            let apiURLV2: String
+            let noiseHost: String
+            let accessTokenSavedAt: Double?
+            let nodeID: String
+            let preferredVMID: String?
+
+            enum CodingKeys: String, CodingKey {
+                case accessToken = "access_token"
+                case refreshToken = "refresh_token"
+                case username
+                case apiURL = "api_url"
+                case apiURLV2 = "api_url_v2"
+                case noiseHost = "noise_host"
+                case accessTokenSavedAt = "access_token_saved_at"
+                case nodeID = "node_id"
+                case preferredVMID = "preferred_vm_id"
+            }
+        }
+        let identity: Identity
+        let pairing: Pairing
+        let sdkToken: String?
+
+        enum CodingKeys: String, CodingKey {
+            case identity, pairing
+            case sdkToken = "sdk_token"
+        }
+    }
+
+    struct Parsed {
+        let identity: DeviceIdentity
+        let credentials: DeviceCredentials
+        let sdkToken: String?
+    }
+
+    static func parse(_ data: Data) -> Parsed? {
+        guard let file = try? JSONDecoder().decode(ImportFile.self, from: data) else { return nil }
+        let mac = file.identity.mac.lowercased()
+        guard mac.range(
+            of: #"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$"#,
+            options: .regularExpression
+        ) != nil else { return nil }
+        let suffix = String(mac.replacingOccurrences(of: ":", with: "").suffix(6))
+        let pairing = file.pairing
+        guard pairing.nodeID == "gadget-\(suffix)",
+              !pairing.accessToken.isEmpty,
+              !pairing.refreshToken.isEmpty,
+              !pairing.noiseHost.isEmpty,
+              pairing.apiURL.isEmpty || pairing.apiURL.hasPrefix("https://"),
+              pairing.apiURLV2.isEmpty || pairing.apiURLV2.hasPrefix("https://")
+        else { return nil }
+
+        var sdkToken: String?
+        if let rawToken = file.sdkToken {
+            let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            let range = NSRange(token.startIndex..<token.endIndex, in: token)
+            guard sdkTokenPattern.firstMatch(in: token, range: range)?.range == range else {
+                return nil
+            }
+            sdkToken = token
+        }
+
+        let preferredVMID = pairing.preferredVMID.flatMap { value -> String? in
+            guard !value.isEmpty, value.count <= 64,
+                  value.allSatisfy({ ("!"..."~").contains($0) }) else { return nil }
+            return value
+        } ?? ""
+        let savedAt = pairing.accessTokenSavedAt.flatMap { stamp -> Date? in
+            guard stamp > 0, stamp.isFinite else { return nil }
+            return Date(timeIntervalSince1970: stamp)
+        } ?? Date()
+
+        return Parsed(
+            identity: DeviceIdentity(mac: mac, nodeID: pairing.nodeID),
+            credentials: DeviceCredentials(
+                accessToken: pairing.accessToken,
+                refreshToken: pairing.refreshToken,
+                username: pairing.username,
+                apiURL: pairing.apiURL,
+                apiURLV2: pairing.apiURLV2,
+                noiseHost: pairing.noiseHost,
+                savedAt: savedAt,
+                preferredVMID: preferredVMID
+            ),
+            sdkToken: sdkToken
+        )
+    }
+
+    @discardableResult
+    static func runIfPresent(
+        credentialStore: CredentialStore,
+        fileManager: FileManager = .default,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard let documents = fileManager.urls(
+            for: .documentDirectory, in: .userDomainMask
+        ).first else { return false }
+        let file = documents.appendingPathComponent(fileName, isDirectory: false)
+        guard let data = try? Data(contentsOf: file),
+              let parsed = parse(data),
+              let identityData = try? JSONEncoder().encode(parsed.identity)
+        else { return false }
+
+        do {
+            if let sdkToken = parsed.sdkToken {
+                try credentialStore.saveSDKToken(sdkToken)
+                guard credentialStore.loadSDKToken() == sdkToken else { return false }
+            }
+            try credentialStore.saveDeviceCredentials(parsed.credentials)
+            guard credentialStore.loadDeviceCredentials() == parsed.credentials else { return false }
+            try credentialStore.saveDeviceIdentityData(identityData)
+            guard credentialStore.loadDeviceIdentityData() == identityData else { return false }
+            defaults.set(identityData, forKey: identityDefaultsKey)
+            if let backupURL = DeviceIdentityStore.defaultBackupURL() {
+                try? fileManager.createDirectory(
+                    at: backupURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try? identityData.write(
+                    to: backupURL,
+                    options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+                )
+            }
+        } catch {
+            // Keep the staged file so the import can be retried on the next launch.
+            return false
+        }
+
+        // The staged file holds live credentials. Remove it before returning so a
+        // later launch can never re-import stale tokens over rotated ones.
+        do {
+            try fileManager.removeItem(at: file)
+        } catch {
+            try? Data().write(to: file, options: .atomic)
+            try? fileManager.removeItem(at: file)
+        }
+        return true
+    }
+}
+
 /// iOS keeps Keychain items after the app is deleted, while UserDefaults and files go with it.
 /// Without this, a reinstalled app would find the old SDK token and pairing, skip the first
 /// setup steps and mix the old pairing with a new device identity.

@@ -96,4 +96,38 @@ final class CredentialRotationTests: XCTestCase {
         XCTAssertFalse(try store.replaceCredentials(marked, with: rotated))
         XCTAssertNil(store.loadDeviceCredentials())
     }
+
+    func testStagedPairingImportParsesLinuxState() throws {
+        let json = """
+        {
+          "identity": {"mac": "02:11:22:33:44:55"},
+          "pairing": {
+            "access_token": "access", "refresh_token": "refresh",
+            "username": "paired-user", "api_url": "https://legacy.example.test",
+            "api_url_v2": "https://api.example.test", "noise_host": "noise.example.test",
+            "access_token_saved_at": 1700000000, "node_id": "gadget-334455",
+            "preferred_vm_id": "vm-selected-during-pairing"
+          }
+        }
+        """
+        let parsed = try XCTUnwrap(StagedPairingImport.parse(Data(json.utf8)))
+        XCTAssertEqual(parsed.identity.mac, "02:11:22:33:44:55")
+        XCTAssertEqual(parsed.identity.nodeID, "gadget-334455")
+        XCTAssertEqual(parsed.credentials.accessToken, "access")
+        XCTAssertEqual(parsed.credentials.refreshToken, "refresh")
+        XCTAssertEqual(parsed.credentials.apiURLV2, "https://api.example.test")
+        XCTAssertEqual(parsed.credentials.savedAt, Date(timeIntervalSince1970: 1_700_000_000))
+        XCTAssertEqual(parsed.credentials.preferredVMID, "vm-selected-during-pairing")
+        XCTAssertNil(parsed.sdkToken)
+    }
+
+    func testStagedPairingImportRejectsMismatchedNodeID() {
+        let json = """
+        {"identity":{"mac":"02:11:22:33:44:55"},
+         "pairing":{"access_token":"a","refresh_token":"r","username":"u",
+                    "api_url":"","api_url_v2":"","noise_host":"noise.example.test",
+                    "node_id":"gadget-999999"}}
+        """
+        XCTAssertNil(StagedPairingImport.parse(Data(json.utf8)))
+    }
 }

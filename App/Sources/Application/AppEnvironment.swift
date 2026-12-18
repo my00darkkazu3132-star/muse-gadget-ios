@@ -96,6 +96,8 @@ final class AppEnvironment {
         let diagnostics = MuseDiagnostics()
         let credentialStore = CredentialStore()
         FreshInstallReset.runIfNeeded { credentialStore.clearAll() }
+        // Before identity load: a staged Linux pairing replaces identity + credentials together.
+        StagedPairingImport.runIfPresent(credentialStore: credentialStore)
         let identity = DeviceIdentityStore(
             defaults: .standard,
             backupFileURL: DeviceIdentityStore.defaultBackupURL(),
