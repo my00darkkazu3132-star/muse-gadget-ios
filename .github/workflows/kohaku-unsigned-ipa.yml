@@ -1,0 +1,75 @@
+# Copy to .github/workflows/kohaku-unsigned-ipa.yml in your Pal Again fork.
+# Builds an unsigned IPA on a macOS runner; no Apple account or secrets needed.
+# Download it from the run's Artifacts, then install via SideStore.
+name: Build unsigned IPA (Kohaku)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/kohaku-unsigned-ipa.yml'
+      - '**/*.swift'
+      - '**/*.xcodeproj/**'
+      - '**/*.xcassets/**'
+      - '**/*.plist'
+      - '**/*.entitlements'
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: Build configuration
+        type: choice
+        options: [Release, Debug]
+        default: Release
+      keep_widget:
+        description: Keep widget extension (uses an extra App ID slot)
+        type: boolean
+        default: false
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project MuseGadgetLegacy.xcodeproj \
+            -scheme MuseGadgetLegacy \
+            -configuration "${{ inputs.configuration || 'Release' }}" \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/device \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP="build/device/Build/Products/${{ inputs.configuration || 'Release' }}-iphoneos/MuseGadgetLegacy.app"
+          test -d "$APP"
+          mkdir -p build/ipa/Payload
+          ditto "$APP" build/ipa/Payload/MuseGadgetLegacy.app
+          if [ "${{ inputs.keep_widget }}" != "true" ]; then
+            rm -rf build/ipa/Payload/MuseGadgetLegacy.app/PlugIns
+          fi
+          rm -rf build/ipa/Payload/MuseGadgetLegacy.app/_CodeSignature
+          rm -f build/ipa/Payload/MuseGadgetLegacy.app/embedded.mobileprovision
+          cd build/ipa
+          ditto -c -k --sequesterRsrc --keepParent Payload Kohaku-unsigned.ipa
+          ls -lh Kohaku-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kohaku-unsigned-ipa
+          path: build/ipa/Kohaku-unsigned.ipa
+          retention-days: 14
