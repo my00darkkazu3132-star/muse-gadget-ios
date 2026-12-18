@@ -131,3 +131,4 @@ final class CredentialRotationTests: XCTestCase {
         XCTAssertNil(StagedPairingImport.parse(Data(json.utf8)))
     }
 }
+// Re-trigger IPA build (macos-15 runner retry, 2026-12-18).
