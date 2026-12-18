@@ -345,8 +345,6 @@ final class MuseVoiceOutboxStore {
 }
 #endif
 
-
-
 /// One-shot import of a pairing created by the Linux Gadget SDK.
 ///
 /// The user stages `Documents/muse-pairing-import.json` through Files/file sharing:
