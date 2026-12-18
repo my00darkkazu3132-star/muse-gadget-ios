@@ -29,3 +29,8 @@ Secrets.xcconfig
 *.musetoken
 *.sealed
 *.bundle.backup
+
+# Kohaku: pairing state / SDK secrets (never commit)
+identity.json
+pairing.json
+sdk_token
