@@ -498,6 +498,23 @@ final class MuseAppModel: ObservableObject {
         }
         KohakuIrodoriVoice.shared.speak(id: id, text: text)
     }
+
+    /// Replies that arrive by history sync (sent from another device, or a
+    /// reply that finished while this app was not the requester) never pass
+    /// through the reply/lateReply `done` hook, so speak the newest fresh
+    /// one here. Old history is ignored by the age window.
+    private func speakNewSyncedReply(old: [MuseChatItem], new: [MuseChatItem]) {
+        let known = Set(old.compactMap(\.museMessageID))
+        let fresh = new.filter {
+            $0.author == .muse && $0.museMessageID != nil
+                && !known.contains($0.museMessageID!)
+                && abs($0.createdAt.timeIntervalSinceNow) < 180
+                && !$0.text.isEmpty
+        }
+        guard let latest = fresh.max(by: { $0.createdAt < $1.createdAt }),
+              let messageID = latest.museMessageID else { return }
+        speakReplyWithIrodori(id: messageID, text: latest.text)
+    }
     /// Version 2.0: a live voice call with Muse beside voice notes. Independent of video calls.
     @Published var liveVoiceCalls = UserDefaults.standard.bool(forKey: MuseRuntime.liveVoiceCallsKey) {
         didSet {
@@ -1771,7 +1788,9 @@ final class MuseAppModel: ObservableObject {
         cloud.clearedBefore = merged.clearedBefore
         let fingerprint = { (items: [MuseChatItem]) in items.map { "\($0.id)|\($0.updatedAt.timeIntervalSince1970)" } }
         guard fingerprint(merged.items) != fingerprint(chatItems) else { return }
+        let previousItems = chatItems
         chatItems = merged.items
+        speakNewSyncedReply(old: previousItems, new: merged.items)
         replyItemIDs.removeAll()
         for item in merged.items {
             if let messageID = item.museMessageID { replyItemIDs[messageID] = item.id }
@@ -2067,7 +2086,9 @@ final class MuseAppModel: ObservableObject {
             }
             Self.discoverChatSessions(in: merged, sessions: &self.chatSessions)
             guard fingerprint(merged) != fingerprint(self.chatItems) else { return }
+            let previousItems = self.chatItems
             self.chatItems = merged
+            self.speakNewSyncedReply(old: previousItems, new: merged)
             self.replyItemIDs = Dictionary(uniqueKeysWithValues: merged.compactMap { item in
                 item.museMessageID.map { ($0, item.id) }
             })
@@ -2181,7 +2202,7 @@ final class MuseAppModel: ObservableObject {
             wasVoiceCallActive = false
             // The call's final transcript can land just after hang-up; do not
             // read it back with irodori on top of the call that just ended.
-            irodoriSuppressUntil = Date().addingTimeInterval(15)
+            irodoriSuppressUntil = Date().addingTimeInterval(5)
         }
         callAutoDismissWork?.cancel()
         callAutoDismissWork = nil
@@ -6114,6 +6135,13 @@ private struct MuseSettingsView: View {
                             Text("例: \(KohakuIrodoriVoice.defaultEndpoint)（自宅LAN / WireGuard経由）")
                                 .font(.caption)
                                 .foregroundColor(MuseTheme.secondary)
+                            Button("テスト再生") {
+                                KohakuIrodoriVoice.shared.speak(
+                                    id: "irodori-test-\(UUID().uuidString)",
+                                    text: "たくみ、こはくだよ。聞こえてる？"
+                                )
+                            }
+                            .font(.subheadline.weight(.semibold))
                         }
                     }
                 }
