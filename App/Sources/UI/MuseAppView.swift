@@ -470,6 +470,34 @@ final class MuseAppModel: ObservableObject {
     @Published var shortVoiceReplies = UserDefaults.standard.object(forKey: "shortVoiceReplies") as? Bool ?? true {
         didSet { UserDefaults.standard.set(shortVoiceReplies, forKey: "shortVoiceReplies") }
     }
+    /// こはく (fork): read finished chat replies aloud with the home irodori server.
+    /// Silent on any failure; never during a live Muse Voice call.
+    @Published var irodoriVoiceEnabled = UserDefaults.standard.object(forKey: KohakuIrodoriVoice.enabledKey) as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(irodoriVoiceEnabled, forKey: KohakuIrodoriVoice.enabledKey)
+            if !irodoriVoiceEnabled { KohakuIrodoriVoice.shared.stop() }
+        }
+    }
+    @Published var irodoriEndpoint = UserDefaults.standard.string(forKey: KohakuIrodoriVoice.endpointKey) ?? KohakuIrodoriVoice.defaultEndpoint {
+        didSet { UserDefaults.standard.set(irodoriEndpoint, forKey: KohakuIrodoriVoice.endpointKey) }
+    }
+    private var wasVoiceCallActive = false
+    private var irodoriSuppressUntil = Date.distantPast
+
+    /// Speaks a finished reply with irodori, unless a live call owns the voice.
+    private func speakReplyWithIrodori(id: String, text: String) {
+        guard irodoriVoiceEnabled,
+              !isVoiceCallOpen,
+              !voiceCall.phase.isActive,
+              !isRecordingVoice,
+              Date() >= irodoriSuppressUntil
+        else {
+            // Consume the ID so a call transcript is never read back later.
+            KohakuIrodoriVoice.shared.markHandled(id)
+            return
+        }
+        KohakuIrodoriVoice.shared.speak(id: id, text: text)
+    }
     /// Version 2.0: a live voice call with Muse beside voice notes. Independent of video calls.
     @Published var liveVoiceCalls = UserDefaults.standard.bool(forKey: MuseRuntime.liveVoiceCallsKey) {
         didSet {
@@ -1628,6 +1656,7 @@ final class MuseAppModel: ObservableObject {
     }
 
     private func startVoiceRecording() {
+        KohakuIrodoriVoice.shared.stop()
         environment.diagnostics.record("voice_record_start")
         pendingVoiceNote = nil
         isRecordingVoice = true
@@ -1770,6 +1799,7 @@ final class MuseAppModel: ObservableObject {
 
     @discardableResult
     private func beginRequest() -> Int {
+        KohakuIrodoriVoice.shared.stop()
         clearExperimentalOptions()
         requestGeneration += 1
         chatTimeline.expectRequest()
@@ -1874,6 +1904,7 @@ final class MuseAppModel: ObservableObject {
                 if done {
                     finishWaitingForReply()
                     if voiceCall.isAwaitingRemoteHangUp { voiceCall.notifyServerTurnSettled() }
+                    speakReplyWithIrodori(id: messageID, text: text)
                 }
                 else if !text.isEmpty {
                     isMuseThinking = false
@@ -1893,7 +1924,7 @@ final class MuseAppModel: ObservableObject {
                     chatItems.append(item)
                     environment.diagnostics.record("late_reply")
                 }
-                _ = done
+                if done { speakReplyWithIrodori(id: messageID, text: text) }
             case .presentation(let id, let text, let late):
                 guard replyItemIDs[id] == nil else { break }
                 let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
@@ -2143,6 +2174,15 @@ final class MuseAppModel: ObservableObject {
     }
 
     private func handleVoiceCallPhaseChange(_ phase: MuseVoiceCall.Phase) {
+        if phase.isActive {
+            wasVoiceCallActive = true
+            KohakuIrodoriVoice.shared.stop()
+        } else if wasVoiceCallActive {
+            wasVoiceCallActive = false
+            // The call's final transcript can land just after hang-up; do not
+            // read it back with irodori on top of the call that just ended.
+            irodoriSuppressUntil = Date().addingTimeInterval(15)
+        }
         callAutoDismissWork?.cancel()
         callAutoDismissWork = nil
         syncHeyMuse()
@@ -6049,6 +6089,31 @@ private struct MuseSettingsView: View {
                                 showClearVoiceOutboxConfirmation = true
                             }
                             .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
+                .museCard()
+
+                VStack(alignment: .leading, spacing: 14) {
+                    SettingsSectionLabel(title: "こはくの声（irodori）")
+                    SettingsToggleRow(
+                        title: "返信をこはくの声で読み上げる",
+                        detail: "自宅のirodoriサーバーで返信を読み上げます。通話中は鳴りません。サーバーに届かないときは無音でスキップします。",
+                        isOn: $model.irodoriVoiceEnabled
+                    )
+                    if model.irodoriVoiceEnabled {
+                        Divider().overlay(MuseTheme.stroke)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("irodoriサーバーのURL")
+                                .font(.subheadline.weight(.semibold))
+                            TextField(KohakuIrodoriVoice.defaultEndpoint, text: $model.irodoriEndpoint)
+                                .font(.subheadline.monospaced())
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                                .keyboardType(.URL)
+                            Text("例: \(KohakuIrodoriVoice.defaultEndpoint)（自宅LAN / WireGuard経由）")
+                                .font(.caption)
+                                .foregroundColor(MuseTheme.secondary)
                         }
                     }
                 }
