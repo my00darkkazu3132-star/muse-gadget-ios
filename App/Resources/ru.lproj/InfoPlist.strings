@@ -1,4 +1,4 @@
-"CFBundleDisplayName" = "Pal Again";
+"CFBundleDisplayName" = "こはく";
 "NSBluetoothAlwaysUsageDescription" = "Bluetooth нужен только для создания пары с Muse и обнаружения этого устройства как гаджета.";
 "NSCameraUsageDescription" = "Доступ к камере позволяет вам отправить фотографию, а Muse, с которым создана пара, сделать снимок, пока приложение открыто на экране.";
 "NSLocalNetworkUsageDescription" = "Доступ к локальной сети позволяет находить гаджеты Muse и связанные сервисы рядом.";

@@ -1,4 +1,4 @@
-"CFBundleDisplayName" = "Pal Again";
+"CFBundleDisplayName" = "こはく";
 "NSBluetoothAlwaysUsageDescription" = "Bluetooth is used only while pairing this device as a Muse community gadget.";
 "NSCameraUsageDescription" = "Camera access lets you send a photo, and lets your paired Muse take a photo while this app is open on screen.";
 "NSLocalNetworkUsageDescription" = "Local network access lets this device discover and communicate with Muse gadgets and nearby companion services.";

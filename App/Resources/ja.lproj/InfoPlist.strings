@@ -1,9 +1,9 @@
-"CFBundleDisplayName" = "Pal Again";
+"CFBundleDisplayName" = "こはく";
 "NSBluetoothAlwaysUsageDescription" = "Bluetoothは、このデバイスをMuseのコミュニティガジェットとしてペアリングする際にのみ使用されます。";
 "NSCameraUsageDescription" = "カメラへのアクセスにより、写真を送信したり、ペアリング済みのMuseがこのアプリを開いている間に写真を撮ったりできるようになります。";
 "NSLocalNetworkUsageDescription" = "ローカルネットワークへのアクセスにより、このデバイスはMuseガジェットや付近のコンパニオンサービスを検出して通信できます。";
 "NSLocationWhenInUseUsageDescription" = "位置情報はペアリング時に現在のWi-Fiネットワークを特定し、ペアリング済みのMuseがこのアプリを開いている間にこのデバイスの位置情報を読み取ることを可能にします。";
-"NSMicrophoneUsageDescription" = "マイクは音声メッセージと通話に使用します。Hey Museを有効にすると、アプリが前面にある間、起動フレーズをローカルで解析します。検出前に音声がMuseへ送信されることはありません。";
+"NSMicrophoneUsageDescription" = "マイクは音声メッセージ、通話、こはく電話での聞き取りに使用します。Hey Museを有効にすると、アプリが前面にある間、起動フレーズをローカルで解析します。検出前に音声がMuseへ送信されることはありません。";
 "NSMotionUsageDescription" = "モーションへのアクセスにより、ペアリング済みのMuseがこのアプリを開いている間にこのデバイスのモーションセンサーの短いサンプルを読み取ることができます。";
 "NSHealthShareUsageDescription" = "設定でヘルスケアへのアクセスを有効にすると、ペアリング済みのMuseが健康・アクティビティ・睡眠・身体測定・バイタル・栄養データを読み取れます。";
 "NSHealthUpdateUsageDescription" = "ヘルスケアへの書き込み権限により、体重・水分・血圧・栄養・症状・睡眠・ワークアウトなど、あなたが依頼した記録をMuseが保存できます。";
@@ -11,3 +11,4 @@
 "NSCalendarsFullAccessUsageDescription" = "カレンダーへのアクセスにより、Museがあなたの依頼に応じて予定を読み取り・作成できます。";
 "NSRemindersUsageDescription" = "リマインダーへのアクセスにより、Museがあなたの依頼に応じてリマインダーを読み取り・作成できます。";
 "NSRemindersFullAccessUsageDescription" = "リマインダーへのアクセスにより、Museがあなたの依頼に応じてリマインダーを読み取り・作成できます。";
+"NSSpeechRecognitionUsageDescription" = "こはく電話で話した言葉を文字にして、チャットとして送るために音声認識を使用します。";

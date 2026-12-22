@@ -28,6 +28,11 @@ final class KohakuIrodoriVoice: NSObject, ObservableObject {
     /// button can show progress and refuse re-taps. Main queue only.
     @Published private(set) var isTestRunning = false
 
+    /// こはく電話: called once on the main queue when a reply has fully
+    /// played (or every sentence failed), so the phone screen can show the
+    /// outcome and listen for the next turn. Nil outside the phone screen.
+    var onPlaybackFinished: (() -> Void)?
+
     static let enabledKey = "kohakuIrodoriEnabled"
     static let endpointKey = "kohakuIrodoriEndpoint"
     static let defaultEndpoint = "http://192.168.3.101:8021"
@@ -87,31 +92,38 @@ final class KohakuIrodoriVoice: NSObject, ObservableObject {
     // MARK: - Public entry points
 
     /// Speaks a finished reply once. Safe to call for every `done` update.
-    func speak(id: String, text: String) {
-        onMain { self.speakOnMain(id: id, text: text, isTest: false) }
+    /// Returns whether playback actually started (false when the reply was
+    /// already handled, readout is off, or there is nothing speakable), so
+    /// the phone screen never waits forever for a finish that won't come.
+    @discardableResult
+    func speak(id: String, text: String) -> Bool {
+        var accepted = false
+        onMain { accepted = self.speakOnMain(id: id, text: text, isTest: false) }
+        return accepted
     }
 
     /// Settings test button: same pipeline as a reply, but the button
     /// shows progress and the outcome lands in `lastStatus`.
     func speakTest() {
         onMain {
-            self.speakOnMain(
+            _ = self.speakOnMain(
                 id: "irodori-test-\(UUID().uuidString)",
                 text: "たくみ、こはくだよ。聞こえてる？",
                 isTest: true)
         }
     }
 
-    private func speakOnMain(id: String, text: String, isTest: Bool) {
-        guard markHandledOnMain(id) else { return }
+    @discardableResult
+    private func speakOnMain(id: String, text: String, isTest: Bool) -> Bool {
+        guard markHandledOnMain(id) else { return false }
         guard isEnabled else {
             if isTest { setStatus("読み上げがオフになってるよ") }
-            return
+            return false
         }
         let spoken = Self.sentences(from: text)
         guard !spoken.isEmpty else {
             if isTest { setStatus("テスト文が空になっちゃった") }
-            return
+            return false
         }
         // A newer reply/test supersedes whatever was fetching or playing.
         currentTask?.cancel()
@@ -127,6 +139,7 @@ final class KohakuIrodoriVoice: NSObject, ObservableObject {
         isTestRunning = isTest
         fetchSummaries = [:]
         fetchNextIfNeeded()
+        return true
     }
 
     /// Records a reply as handled without speaking it (live voice call, so
@@ -201,7 +214,10 @@ final class KohakuIrodoriVoice: NSObject, ObservableObject {
             // Bad endpoint in settings: skip this reply, but say so.
             setStatus("失敗: URLが不正だよ（\(endpoint)）")
             logger.error("irodori bad endpoint")
+            let finished = onPlaybackFinished
+            onPlaybackFinished = nil
             stopOnMain()
+            finished?()
             return
         }
         let index = nextToFetch
@@ -331,6 +347,9 @@ final class KohakuIrodoriVoice: NSObject, ObservableObject {
             }
         }
         stopPlayback()
+        let finished = onPlaybackFinished
+        onPlaybackFinished = nil
+        finished?()
     }
 
     private func speechURL() -> URL? {

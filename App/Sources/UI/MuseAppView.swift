@@ -484,8 +484,33 @@ final class MuseAppModel: ObservableObject {
     private var wasVoiceCallActive = false
     private var irodoriSuppressUntil = Date.distantPast
 
+    /// こはく (fork): irodori phone screen (separate from Muse Voice).
+    @Published var isKohakuPhoneOpen = false
+    let kohakuPhone = KohakuPhoneController()
+
+    func openKohakuPhone() {
+        guard !voiceCall.phase.isActive, !isVoiceCallOpen else {
+            alertMessage = "公式の音声通話中はこはく電話を使えないよ。通話を終えてから開いてね"
+            return
+        }
+        // Never let the normal readout and the phone screen speak together.
+        KohakuIrodoriVoice.shared.stop()
+        kohakuPhone.canSend = { [weak self] in self?.canSendToMuse ?? false }
+        kohakuPhone.sendChat = { [weak self] text in
+            guard let self, self.canSendToMuse else { return false }
+            self.sendChat(text)
+            return true
+        }
+        isSettingsOpen = false
+        isKohakuPhoneOpen = true
+    }
+
     /// Speaks a finished reply with irodori, unless a live call owns the voice.
     private func speakReplyWithIrodori(id: String, text: String) {
+        if isKohakuPhoneOpen {
+            kohakuPhone.handleReply(id: id, text: text)
+            return
+        }
         guard irodoriVoiceEnabled,
               !isVoiceCallOpen,
               !voiceCall.phase.isActive,
@@ -1852,6 +1877,7 @@ final class MuseAppModel: ObservableObject {
                 text: Self.describe(error),
                 sessionID: activeChatSessionID
             ))
+            if isKohakuPhoneOpen { kohakuPhone.handleSendFailure(Self.describe(error)) }
         }
         drainVoiceOutbox()
         flushPendingCompletedTimer()
@@ -1928,6 +1954,7 @@ final class MuseAppModel: ObservableObject {
                 else if !text.isEmpty {
                     isMuseThinking = false
                     museActivity = nil
+                    if isKohakuPhoneOpen { kohakuPhone.handlePartialReply(text) }
                 }
             case .lateReply(let messageID, let text, let done):
                 if let itemID = replyItemIDs[messageID],
@@ -1944,6 +1971,7 @@ final class MuseAppModel: ObservableObject {
                     environment.diagnostics.record("late_reply")
                 }
                 if done { speakReplyWithIrodori(id: messageID, text: text) }
+                else if isKohakuPhoneOpen, !text.isEmpty { kohakuPhone.handlePartialReply(text) }
             case .presentation(let id, let text, let late):
                 guard replyItemIDs[id] == nil else { break }
                 let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
@@ -2572,6 +2600,9 @@ struct MuseAppView: View {
                 } message: { prompt in
                     Text(prompt.message)
                 }
+        }
+        .sheet(isPresented: $model.isKohakuPhoneOpen) {
+            KohakuPhoneView(model: model)
         }
         .sheet(isPresented: $model.isConnectChatOpen) {
             NavigationView {
@@ -4522,6 +4553,13 @@ private struct MuseChatHeader: View {
                     .scaleEffect(0.8)
                     .accessibilityLabel(PalL10n.text("Думает…"))
             }
+            Button(action: model.openKohakuPhone) {
+                Image(systemName: "phone.circle.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundColor(MuseTheme.mint)
+                    .frame(width: 40, height: 44)
+            }
+            .accessibilityLabel("こはく電話（irodori）を開く")
             MuseCompactChatTools(model: model)
             MuseSettingsButton(model: model, showsTitle: false)
         }
@@ -6149,6 +6187,12 @@ private struct MuseSettingsView: View {
                             }
                             .font(.subheadline.weight(.semibold))
                             .disabled(irodoriVoice.isTestRunning)
+                            Button {
+                                model.openKohakuPhone()
+                            } label: {
+                                Label("こはく電話を開く（irodori）", systemImage: "phone.circle.fill")
+                            }
+                            .font(.subheadline.weight(.semibold))
                             if !irodoriVoice.lastStatus.isEmpty {
                                 Text(irodoriVoice.lastStatus)
                                     .font(.caption)

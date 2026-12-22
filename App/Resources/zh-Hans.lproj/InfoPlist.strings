@@ -1,4 +1,4 @@
-"CFBundleDisplayName" = "Pal Again";
+"CFBundleDisplayName" = "こはく";
 "NSBluetoothAlwaysUsageDescription" = "仅在将此设备配对为 Muse 社区设备期间使用蓝牙。";
 "NSCameraUsageDescription" = "允许访问相机后，您可以发送照片；已配对的 Muse 也可以在 App 显示于屏幕时拍照。";
 "NSLocalNetworkUsageDescription" = "允许访问局域网后，此设备可以发现 Muse 设备和附近的配套服务并与之通信。";

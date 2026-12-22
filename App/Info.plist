@@ -77,6 +77,8 @@
 	<string>Location identifies the current Wi-Fi network while pairing, and lets your paired Muse read this device's location while this app is open on screen.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Microphone access lets you record voice messages and live calls. If enabled, Hey Muse analyzes audio locally for its wake phrase while the app is in the foreground; audio is not sent to Muse before detection.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Speech recognition transcribes what you say in the Kohaku phone screen so it can be sent as a chat message.</string>
 	<key>NSRemindersUsageDescription</key>
 	<string>Reminders access lets Muse read and create reminders when you ask.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
