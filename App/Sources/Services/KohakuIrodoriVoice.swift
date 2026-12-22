@@ -1,17 +1,32 @@
 import Foundation
 import AVFoundation
+import Combine
+import os
 
 /// Reads Muse's finished chat replies aloud with the home irodori-cpu server
 /// (OpenAI-compatible `POST /v1/audio/speech`, voice "kohaku").
 ///
-/// This is an add-on only: every failure is silent and the chat keeps working
-/// exactly as before. Sentences are synthesized one at a time; the next
+/// This is an add-on only: a failure never disturbs the chat (the sentence
+/// is skipped), but the outcome is recorded in `lastStatus` and the log so
+/// the settings test button can show *why* nothing was heard instead of
+/// failing completely silently. Sentences are synthesized one at a time; the next
 /// sentence is fetched while the current one plays, so a long reply starts
 /// speaking after the first short sentence instead of after the whole text.
 ///
 /// All mutable state is confined to the main queue.
-final class KohakuIrodoriVoice: NSObject {
+final class KohakuIrodoriVoice: NSObject, ObservableObject {
     static let shared = KohakuIrodoriVoice()
+
+    private let logger = Logger(
+        subsystem: "com.exrector.MuseGadgetLegacy", category: "irodoriVoice")
+
+    /// Latest fetch/play outcome, shown under the settings test button.
+    /// Updated on the main queue only.
+    @Published private(set) var lastStatus = ""
+
+    /// True while a settings test playback is fetching or playing, so the
+    /// button can show progress and refuse re-taps. Main queue only.
+    @Published private(set) var isTestRunning = false
 
     static let enabledKey = "kohakuIrodoriEnabled"
     static let endpointKey = "kohakuIrodoriEndpoint"
@@ -33,8 +48,10 @@ final class KohakuIrodoriVoice: NSObject {
 
     private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 15
-        configuration.timeoutIntervalForResource = 30
+        // Synthesis on the home CPU server can take well over 15s for a
+        // long sentence, especially on the default codec decoder.
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 120
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration)
     }()
@@ -47,6 +64,14 @@ final class KohakuIrodoriVoice: NSObject {
     private var nextToPlay = 0
     private var fetchedAudio: [Int: Data] = [:]
     private var fetchInFlight = false
+    /// Held so `stop()` / a newer reply can cancel the request instead of
+    /// leaving it queued on the (single-threaded) home server.
+    private var currentTask: URLSessionDataTask?
+    /// Whether the current generation came from the settings test button.
+    private var currentIsTest = false
+    /// Fetch summary per sentence, so the playback-start status can keep
+    /// the HTTP / size / elapsed details even with lookahead fetching.
+    private var fetchSummaries: [Int: String] = [:]
     private var player: AVAudioPlayer?
     private var audioSessionActive = false
 
@@ -63,13 +88,34 @@ final class KohakuIrodoriVoice: NSObject {
 
     /// Speaks a finished reply once. Safe to call for every `done` update.
     func speak(id: String, text: String) {
-        onMain { self.speakOnMain(id: id, text: text) }
+        onMain { self.speakOnMain(id: id, text: text, isTest: false) }
     }
 
-    private func speakOnMain(id: String, text: String) {
-        guard markHandledOnMain(id), isEnabled else { return }
+    /// Settings test button: same pipeline as a reply, but the button
+    /// shows progress and the outcome lands in `lastStatus`.
+    func speakTest() {
+        onMain {
+            self.speakOnMain(
+                id: "irodori-test-\(UUID().uuidString)",
+                text: "たくみ、こはくだよ。聞こえてる？",
+                isTest: true)
+        }
+    }
+
+    private func speakOnMain(id: String, text: String, isTest: Bool) {
+        guard markHandledOnMain(id) else { return }
+        guard isEnabled else {
+            if isTest { setStatus("読み上げがオフになってるよ") }
+            return
+        }
         let spoken = Self.sentences(from: text)
-        guard !spoken.isEmpty else { return }
+        guard !spoken.isEmpty else {
+            if isTest { setStatus("テスト文が空になっちゃった") }
+            return
+        }
+        // A newer reply/test supersedes whatever was fetching or playing.
+        currentTask?.cancel()
+        currentTask = nil
         stopPlayback()
         generation += 1
         sentences = spoken
@@ -77,6 +123,9 @@ final class KohakuIrodoriVoice: NSObject {
         nextToPlay = 0
         fetchedAudio = [:]
         fetchInFlight = false
+        currentIsTest = isTest
+        isTestRunning = isTest
+        fetchSummaries = [:]
         fetchNextIfNeeded()
     }
 
@@ -105,10 +154,20 @@ final class KohakuIrodoriVoice: NSObject {
 
     private func stopOnMain() {
         generation += 1
+        currentTask?.cancel()
+        currentTask = nil
         sentences = []
         fetchedAudio = [:]
+        fetchSummaries = [:]
         fetchInFlight = false
+        currentIsTest = false
+        isTestRunning = false
         stopPlayback()
+    }
+
+    private func setStatus(_ status: String) {
+        lastStatus = status
+        logger.info("irodori status: \(status)")
     }
 
     private func onMain(_ work: @escaping () -> Void) {
@@ -139,7 +198,9 @@ final class KohakuIrodoriVoice: NSObject {
               fetchedAudio[nextToFetch] == nil
         else { return }
         guard let url = speechURL() else {
-            // Bad endpoint in settings: skip this reply silently.
+            // Bad endpoint in settings: skip this reply, but say so.
+            setStatus("失敗: URLが不正だよ（\(endpoint)）")
+            logger.error("irodori bad endpoint")
             stopOnMain()
             return
         }
@@ -152,36 +213,68 @@ final class KohakuIrodoriVoice: NSObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         // `model` is omitted on purpose: irodori-cpu serve then uses its
         // first loaded model, whatever the home server was started with.
+        // `codec_decoder` is omitted too: "fast-24k" only exists on some
+        // server versions, and an unknown value can fail the whole
+        // request. The default decoder is a bit slower but always there,
+        // and the 60s timeout leaves it room.
         let body: [String: Any] = [
             "input": sentences[index],
             "voice": "kohaku",
-            "codec_decoder": "fast-24k",
             "response_format": "mp3",
         ]
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
-        session.dataTask(with: request) { [weak self] data, response, _ in
+        setStatus("送信中: POST \(url.absoluteString)"
+            + (sentences.count > 1 ? "（文 \(index + 1)/\(sentences.count)）" : ""))
+        let startedAt = Date()
+        let task = session.dataTask(with: request) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self, self.generation == currentGeneration else { return }
+                self.currentTask = nil
                 self.fetchInFlight = false
                 self.nextToFetch = index + 1
-                if let data,
-                   let http = response as? HTTPURLResponse,
-                   http.statusCode == 200,
-                   data.count > 500 {
+                let elapsed = String(format: "%.1f", Date().timeIntervalSince(startedAt))
+                if let error {
+                    let urlError = error as? URLError
+                    let code = urlError.map { "URLError \($0.code.rawValue)" }
+                        ?? "エラー \((error as NSError).code)"
+                    self.setStatus("失敗: \(code) \(error.localizedDescription)"
+                        + "（\(elapsed)秒 / \(url.absoluteString)）")
+                    self.logger.error(
+                        "irodori fetch failed code=\((error as NSError).code, privacy: .public)")
+                } else if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                    let bodyText = data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+                    let head = String(bodyText.prefix(200))
+                    self.setStatus("失敗: HTTP \(http.statusCode)（\(elapsed)秒）"
+                        + (head.isEmpty ? "" : " \(head)"))
+                    self.logger.error(
+                        "irodori fetch HTTP \(http.statusCode, privacy: .public)")
+                } else if let data, !data.isEmpty {
+                    // No size threshold: a short sentence can legitimately
+                    // be a small MP3. The size goes in the status instead,
+                    // and AVAudioPlayer rejects anything unplayable.
                     self.fetchedAudio[index] = data
+                    let summary = "成功: HTTP 200 / \(data.count)バイト / \(elapsed)秒"
+                    self.fetchSummaries[index] = summary
+                    self.setStatus(summary)
+                } else {
+                    self.setStatus("失敗: HTTP 200だけどデータが空だよ（\(elapsed)秒）")
+                    self.logger.error("irodori fetch returned empty body")
                 }
                 // A failed sentence is skipped; the rest still play.
                 self.playNextIfReady()
                 self.fetchNextIfNeeded()
                 self.finishIfDrained()
             }
-        }.resume()
+        }
+        currentTask = task
+        task.resume()
     }
 
     private func playNextIfReady() {
         guard player == nil, nextToPlay < sentences.count else { return }
         if let data = fetchedAudio.removeValue(forKey: nextToPlay) {
+            let summary = fetchSummaries.removeValue(forKey: nextToPlay) ?? ""
             nextToPlay += 1
             do {
                 let audioSession = AVAudioSession.sharedInstance()
@@ -190,13 +283,21 @@ final class KohakuIrodoriVoice: NSObject {
                 audioSessionActive = true
                 let newPlayer = try AVAudioPlayer(data: data)
                 newPlayer.delegate = self
+                newPlayer.prepareToPlay()
                 player = newPlayer
                 if newPlayer.play() {
+                    setStatus((summary.isEmpty ? "成功" : summary) + " / 再生開始")
                     fetchNextIfNeeded()
                     return
                 }
+                setStatus("再生失敗: play()がfalseを返したよ"
+                    + "（\(data.count)バイト）")
+                logger.error("irodori AVAudioPlayer.play() returned false")
                 player = nil
             } catch {
+                setStatus("再生失敗: \(error.localizedDescription)"
+                    + "（\(data.count)バイト）")
+                logger.error("irodori playback error: \(error.localizedDescription, privacy: .public)")
                 player = nil
             }
             // Unplayable audio: move on to the next sentence.
@@ -221,15 +322,31 @@ final class KohakuIrodoriVoice: NSObject {
         else { return }
         sentences = []
         fetchedAudio = [:]
+        fetchSummaries = [:]
+        if currentIsTest {
+            currentIsTest = false
+            isTestRunning = false
+            if lastStatus.contains("再生開始") {
+                setStatus(lastStatus + " / 再生完了")
+            }
+        }
         stopPlayback()
     }
 
     private func speechURL() -> URL? {
-        var base = endpoint
+        // Absorb stray whitespace anywhere (paste accidents) and the
+        // common endpoint spellings: bare host, .../v1, full path.
+        var base = endpoint.components(separatedBy: .whitespacesAndNewlines).joined()
         while base.hasSuffix("/") { base.removeLast() }
-        let full = base.hasSuffix("/v1/audio/speech")
-            ? base
-            : base + "/v1/audio/speech"
+        let lowered = base.lowercased()
+        let full: String
+        if lowered.hasSuffix("/v1/audio/speech") {
+            full = base
+        } else if lowered.hasSuffix("/v1") {
+            full = base + "/audio/speech"
+        } else {
+            full = base + "/v1/audio/speech"
+        }
         guard let url = URL(string: full),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
@@ -354,6 +471,9 @@ extension KohakuIrodoriVoice: AVAudioPlayerDelegate {
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.player === player else { return }
+            self.setStatus("再生失敗: デコードエラー"
+                + (error.map { " \($0.localizedDescription)" } ?? ""))
+            self.logger.error("irodori decode error")
             self.player = nil
             self.playNextIfReady()
             self.fetchNextIfNeeded()

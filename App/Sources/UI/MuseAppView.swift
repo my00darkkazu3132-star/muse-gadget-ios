@@ -5789,6 +5789,7 @@ private struct CognitiveLabsLockup: View {
 private struct MuseSettingsView: View {
     @ObservedObject var model: MuseAppModel
     @ObservedObject var diagnostics: MuseDiagnostics
+    @ObservedObject var irodoriVoice = KohakuIrodoriVoice.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showForgetConfirmation = false
     @State private var showResetConfirmation = false
@@ -6135,13 +6136,26 @@ private struct MuseSettingsView: View {
                             Text("例: \(KohakuIrodoriVoice.defaultEndpoint)（自宅LAN / WireGuard経由）")
                                 .font(.caption)
                                 .foregroundColor(MuseTheme.secondary)
-                            Button("テスト再生") {
-                                KohakuIrodoriVoice.shared.speak(
-                                    id: "irodori-test-\(UUID().uuidString)",
-                                    text: "たくみ、こはくだよ。聞こえてる？"
-                                )
+                            Button {
+                                irodoriVoice.speakTest()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if irodoriVoice.isTestRunning {
+                                        ProgressView()
+                                    }
+                                    Text(irodoriVoice.isTestRunning
+                                        ? "テスト再生中…" : "テスト再生")
+                                }
                             }
                             .font(.subheadline.weight(.semibold))
+                            .disabled(irodoriVoice.isTestRunning)
+                            if !irodoriVoice.lastStatus.isEmpty {
+                                Text(irodoriVoice.lastStatus)
+                                    .font(.caption)
+                                    .foregroundColor(MuseTheme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                            }
                         }
                     }
                 }
