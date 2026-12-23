@@ -48,6 +48,9 @@ final class KohakuPhoneController: NSObject, ObservableObject {
 
     func prepare() {
         isOpen = true
+        // Playback must not switch the active recognition session to
+        // `.playback` (OSStatus 561017449 / `!pri`); keep `.playAndRecord`.
+        KohakuIrodoriVoice.shared.usesPlayAndRecordForPlayback = true
         if phase != .listening, phase != .thinking, phase != .speaking {
             phase = .idle
         }
@@ -59,6 +62,7 @@ final class KohakuPhoneController: NSObject, ObservableObject {
         stopListening()
         KohakuIrodoriVoice.shared.onPlaybackFinished = nil
         KohakuIrodoriVoice.shared.stop()
+        KohakuIrodoriVoice.shared.usesPlayAndRecordForPlayback = false
         phase = .idle
     }
 

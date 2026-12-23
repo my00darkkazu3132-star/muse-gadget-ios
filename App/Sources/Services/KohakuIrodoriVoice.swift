@@ -33,6 +33,14 @@ final class KohakuIrodoriVoice: NSObject, ObservableObject {
     /// outcome and listen for the next turn. Nil outside the phone screen.
     var onPlaybackFinished: (() -> Void)?
 
+    /// こはく電話: while the phone screen is open the session is already
+    /// `.playAndRecord` / `.voiceChat` for speech recognition. Switching an
+    /// active session to `.playback` there fails with OSStatus 561017449
+    /// (`!pri`, insufficient priority), so phone playback keeps the exact
+    /// recognition category instead of switching. Normal chat readout
+    /// leaves this off and keeps `.playback` / `.spokenAudio`.
+    var usesPlayAndRecordForPlayback = false
+
     static let enabledKey = "kohakuIrodoriEnabled"
     static let endpointKey = "kohakuIrodoriEndpoint"
     static let defaultEndpoint = "http://192.168.3.101:8021"
@@ -287,15 +295,40 @@ final class KohakuIrodoriVoice: NSObject, ObservableObject {
         task.resume()
     }
 
+    /// Activates the session for playback. In phone mode this re-asserts
+    /// the recognition category (`.playAndRecord` / `.voiceChat`) rather
+    /// than switching an active session to `.playback`, which iOS rejects
+    /// with `!pri` (561017449). If activation still fails, deactivate once
+    /// and retry, so a stale recognition session cannot block the reply.
+    private func activatePlaybackSession() throws {
+        let audioSession = AVAudioSession.sharedInstance()
+        func configureAndActivate() throws {
+            if usesPlayAndRecordForPlayback {
+                try audioSession.setCategory(
+                    .playAndRecord, mode: .voiceChat,
+                    options: [.defaultToSpeaker, .allowBluetooth])
+            } else {
+                try audioSession.setCategory(.playback, mode: .spokenAudio)
+            }
+            try audioSession.setActive(true)
+        }
+        do {
+            try configureAndActivate()
+        } catch {
+            logger.error(
+                "irodori session activation failed, retrying after deactivate: \(error.localizedDescription, privacy: .public)")
+            try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+            try configureAndActivate()
+        }
+    }
+
     private func playNextIfReady() {
         guard player == nil, nextToPlay < sentences.count else { return }
         if let data = fetchedAudio.removeValue(forKey: nextToPlay) {
             let summary = fetchSummaries.removeValue(forKey: nextToPlay) ?? ""
             nextToPlay += 1
             do {
-                let audioSession = AVAudioSession.sharedInstance()
-                try audioSession.setCategory(.playback, mode: .spokenAudio)
-                try audioSession.setActive(true)
+                try activatePlaybackSession()
                 audioSessionActive = true
                 let newPlayer = try AVAudioPlayer(data: data)
                 newPlayer.delegate = self
