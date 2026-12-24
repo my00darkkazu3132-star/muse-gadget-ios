@@ -28,6 +28,31 @@ final class KohakuPhoneController: NSObject, ObservableObject {
     /// Wired by MuseAppModel when the phone screen opens.
     var sendChat: ((String) -> Bool)?
     var canSend: (() -> Bool)?
+    /// System (CallKit) end button was pressed; the view dismisses itself.
+    var onSystemEnd: (() -> Void)?
+
+    /// こはく電話 runs as a real iOS call (CallKit), reusing the official
+    /// call coordinator: system call UI / green banner, audio session owned
+    /// by the call, survives app switches. If CallKit refuses (simulator,
+    /// another call), the in-app screen keeps working as before.
+    private lazy var callKit: MuseCallKitCoordinator = {
+        let coordinator = MuseCallKitCoordinator()
+        coordinator.onEndRequested = { [weak self] in
+            guard let self, self.isOpen else { return }
+            self.shutdown()
+            self.onSystemEnd?()
+        }
+        coordinator.onMuteChanged = { [weak self] muted in
+            guard let self, self.isOpen else { return }
+            if muted, self.phase == .listening {
+                self.stopListening()
+                self.phase = .idle
+            }
+        }
+        return coordinator
+    }()
+    private let callKitID = "kohaku-irodori-phone"
+    private var callKitActive = false
 
     private let logger = Logger(
         subsystem: "com.exrector.MuseGadgetLegacy", category: "kohakuPhone")
@@ -48,6 +73,21 @@ final class KohakuPhoneController: NSObject, ObservableObject {
 
     func prepare() {
         isOpen = true
+        if !callKitActive {
+            callKitActive = true
+            callKit.startOutgoingCall(
+                callID: callKitID, isVideo: false, displayName: "こはく",
+                onStarted: { [weak self] in
+                    guard let self else { return }
+                    self.callKit.reportConnected(callID: self.callKitID)
+                },
+                onFallback: { [weak self] error in
+                    // In-app screen still works without the system call.
+                    self?.logger.error(
+                        "kohaku phone CallKit fallback: \(error.localizedDescription, privacy: .public)")
+                    self?.callKitActive = false
+                })
+        }
         // Playback must not switch the active recognition session to
         // `.playback` (OSStatus 561017449 / `!pri`); keep `.playAndRecord`.
         KohakuIrodoriVoice.shared.usesPlayAndRecordForPlayback = true
@@ -57,6 +97,10 @@ final class KohakuPhoneController: NSObject, ObservableObject {
     }
 
     func shutdown() {
+        if callKitActive {
+            callKitActive = false
+            callKit.endCall(callID: callKitID, remoteEnded: false)
+        }
         isOpen = false
         awaitingReply = false
         stopListening()
@@ -418,7 +462,10 @@ struct KohakuPhoneView: View {
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(UIColor.systemBackground))
-        .onAppear { phone.prepare() }
+        .onAppear {
+            phone.onSystemEnd = { dismiss() }
+            phone.prepare()
+        }
         .onDisappear { phone.shutdown() }
     }
 
