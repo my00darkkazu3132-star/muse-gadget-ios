@@ -651,6 +651,9 @@ final class MuseAppModel: ObservableObject {
     @Published var isAwaitingReply = false
     @Published var isMuseThinking = false
     @Published var museActivity: String?
+    @Published var museActivitySince: Date?
+    /// Activity text for chats other than the open one, keyed by session ID (kohaku).
+    @Published var otherChatActivity: [String: String] = [:]
     var showsThinkingBubble: Bool { isAwaitingReply || isMuseThinking }
     @Published var approvalPrompt: MuseApprovalPrompt?
     @Published var card: MuseCard? = MuseCard.loadPinned() {
@@ -811,6 +814,33 @@ final class MuseAppModel: ObservableObject {
 
     var visibleChatItems: [MuseChatItem] { chatItems.filter { $0.sessionID == activeChatSessionID } }
 
+    // Side-chat list helpers (kohaku): preview, unread count, rename. All local;
+    // the gadget protocol cannot list the account's chats or read server titles.
+    private static let chatLastSeenKey = "kohaku.chatLastSeen"
+    func lastChatItem(sessionID: String?) -> MuseChatItem? {
+        chatItems.last { $0.sessionID == sessionID && $0.author != .system && !$0.text.isEmpty }
+    }
+    func unreadChatCount(sessionID: String?) -> Int {
+        guard sessionID != activeChatSessionID else { return 0 }
+        let seen = (UserDefaults.standard.dictionary(forKey: Self.chatLastSeenKey) as? [String: Double])?[sessionID ?? "main"] ?? 0
+        return chatItems.filter {
+            $0.sessionID == sessionID && $0.author == .muse && $0.createdAt.timeIntervalSince1970 > seen
+        }.count
+    }
+    func markChatSeen(_ sessionID: String?) {
+        var seen = (UserDefaults.standard.dictionary(forKey: Self.chatLastSeenKey) as? [String: Double]) ?? [:]
+        seen[sessionID ?? "main"] = Date().timeIntervalSince1970
+        UserDefaults.standard.set(seen, forKey: Self.chatLastSeenKey)
+        objectWillChange.send()
+    }
+    func renameChat(_ sessionID: String, title: String) {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let index = chatSessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        chatSessions[index].title = clean
+        chatSessions[index].hasCustomTitle = true
+        persistChatSessions()
+    }
+
     var activeChatTitle: String {
         guard let activeChatSessionID else { return PalL10n.text("Основной чат") }
         return chatSessions.first(where: { $0.id == activeChatSessionID })?.title
@@ -894,12 +924,24 @@ final class MuseAppModel: ObservableObject {
         chatTimeline.onNote = { [weak self] note in
             self?.environment.diagnostics.record("late", detail: note)
         }
+        wireOtherChatActivity()
+        wireOtherChatActivity()
+        if let sessionID { otherChatActivity[sessionID] = nil }
+        markChatSeen(sessionID)
         replyItemIDs = Dictionary(uniqueKeysWithValues: visibleChatItems.compactMap { item in
             item.museMessageID.map { ($0, item.id) }
         })
         environment.runtime.setChatSession(sessionID)
         if runtimeState == .registered && openChatExistsInMuse {
             syncServerHistory()
+        }
+    }
+
+    func wireOtherChatActivity() {
+        chatTimeline.onOtherSessionActivity = { [weak self] sessionID, text in
+            guard let self, sessionID != self.activeChatSessionID else { return }
+            if let text, !text.isEmpty { self.otherChatActivity[sessionID] = text }
+            else { self.otherChatActivity[sessionID] = nil }
         }
     }
 
@@ -1440,6 +1482,7 @@ final class MuseAppModel: ObservableObject {
         }
         if isRecordingVoice { return PalL10n.text("Слушает") }
         if let activity = museActivity, !activity.isEmpty { return activity }
+        if showsThinkingBubble { return PalL10n.text("Думает…") }
         return runtimeState == .registered
             ? PalL10n.text("Подключено")
             : runtimeState.shortTitle
@@ -1850,6 +1893,7 @@ final class MuseAppModel: ObservableObject {
         isSendingChat = true
         isAwaitingReply = true
         museActivity = nil
+        museActivitySince = Date()
         return requestGeneration
     }
 
@@ -1887,6 +1931,8 @@ final class MuseAppModel: ObservableObject {
         isAwaitingReply = false
         isMuseThinking = false
         museActivity = nil
+        museActivitySince = nil
+        markChatSeen(activeChatSessionID)
     }
 
     private func apply(_ updates: [MuseChatUpdate]) {
@@ -2003,10 +2049,12 @@ final class MuseAppModel: ObservableObject {
             case .activity(let text):
                 if let text {
                     isMuseThinking = true
+                    if museActivitySince == nil { museActivitySince = Date() }
                     museActivity = text.isEmpty ? nil : text
                 } else {
                     isMuseThinking = false
                     museActivity = nil
+                    museActivitySince = nil
                 }
             case .finished:
                 finishWaitingForReply()
@@ -2543,7 +2591,7 @@ struct MuseAppView: View {
                         isPresented: Binding(
                             // On iOS 15–18, a parent alert behind an active modal call `.sheet`
                             // is silently dropped by UIKit; the call sheet presents its own alert.
-                            get: { model.approvalPrompt != nil && !(model.isVoiceCallOpen && !model.callIsInline && !model.minimalMode) },
+                            get: { model.approvalPrompt != nil && !model.isKohakuPhoneOpen && !(model.isVoiceCallOpen && !model.callIsInline && !model.minimalMode) },
                             set: { _ in }
                         ),
                         presenting: model.approvalPrompt
@@ -2602,7 +2650,22 @@ struct MuseAppView: View {
                 }
         }
         .sheet(isPresented: $model.isKohakuPhoneOpen) {
+            // Approval prompts must be answerable without leaving the phone screen:
+            // an alert on the parent view is dropped behind this sheet (kohaku).
             KohakuPhoneView(model: model)
+                .alert(
+                    model.approvalPrompt?.title ?? "",
+                    isPresented: Binding(
+                        get: { model.approvalPrompt != nil },
+                        set: { _ in }
+                    ),
+                    presenting: model.approvalPrompt
+                ) { _ in
+                    Button("Запретить", role: .cancel) { model.answerApproval(granted: false) }
+                    Button("Разрешить") { model.answerApproval(granted: true) }
+                } message: { prompt in
+                    Text(prompt.message)
+                }
         }
         .sheet(isPresented: $model.isConnectChatOpen) {
             NavigationView {
@@ -3714,7 +3777,7 @@ private struct MuseChatView: View {
                     }
 
                     if model.showsThinkingBubble {
-                        ThinkingBubble(text: model.museActivity)
+                        ThinkingBubble(text: model.museActivity, since: model.museActivitySince)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
 
@@ -4172,7 +4235,9 @@ private struct MuseCompactChatTools: View {
 private struct MuseChatSwitcherPopover: View {
     @ObservedObject var model: MuseAppModel
     @Binding var isPresented: Bool
-    @State private var pendingServerDelete: MuseChatSession?
+@State private var pendingServerDelete: MuseChatSession?
+    @State private var renamingSession: MuseChatSession?
+    @State private var renameText = ""
 
     private var boundSessions: [MuseChatSession] {
         model.chatSessions.filter { model.isGadgetChat($0.id) }
@@ -4204,7 +4269,8 @@ private struct MuseChatSwitcherPopover: View {
                         title: PalL10n.text("Основной чат"),
                         icon: "bubble.left",
                         isActive: model.activeChatSessionID == nil,
-                        isGadget: false
+                        isGadget: false,
+                        sessionID: nil
                     ) {
                         model.selectChat(nil)
                         isPresented = false
@@ -4215,7 +4281,8 @@ private struct MuseChatSwitcherPopover: View {
                             title: session.title,
                             icon: isPad ? "ipad" : "iphone",
                             isActive: model.activeChatSessionID == session.id,
-                            isGadget: true
+                            isGadget: true,
+                            sessionID: session.id
                         ) {
                             model.selectChat(session.id)
                             isPresented = false
@@ -4228,11 +4295,26 @@ private struct MuseChatSwitcherPopover: View {
                                 title: session.title,
                                 icon: "bubble.left.and.bubble.right",
                                 isActive: model.activeChatSessionID == session.id,
-                                isGadget: false
+                                isGadget: false,
+                                sessionID: session.id
                             ) {
                                 model.selectChat(session.id)
                                 isPresented = false
                             }
+
+                            Button {
+                                renameText = session.title
+                                renamingSession = session
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 14))
+                                    .foregroundColor(MuseTheme.secondary)
+                                    .frame(width: 34, height: 34)
+                                    .background(Color.gray.opacity(0.08))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("名前を変更")
 
                             Button {
                                 if model.chatExistsOnServer(session.id) {
@@ -4287,6 +4369,17 @@ private struct MuseChatSwitcherPopover: View {
                 secondaryButton: .cancel(Text(PalL10n.text("Отмена")))
             )
         }
+        .alert("名前を変更", isPresented: Binding(
+            get: { renamingSession != nil },
+            set: { if !$0 { renamingSession = nil } }
+        )) {
+            TextField("名前", text: $renameText)
+            Button("キャンセル", role: .cancel) { renamingSession = nil }
+            Button("保存") {
+                if let session = renamingSession { model.renameChat(session.id, title: renameText) }
+                renamingSession = nil
+            }
+        }
     }
 
     @ViewBuilder
@@ -4295,6 +4388,7 @@ private struct MuseChatSwitcherPopover: View {
         icon: String,
         isActive: Bool,
         isGadget: Bool,
+        sessionID: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -4304,12 +4398,31 @@ private struct MuseChatSwitcherPopover: View {
                     .foregroundColor(isGadget ? MuseTheme.accent : (isActive ? MuseTheme.blue : MuseTheme.secondary))
                     .frame(width: 22)
 
-                Text(title)
-                    .font(isGadget ? .subheadline.weight(.semibold) : .subheadline)
-                    .foregroundColor(isGadget ? MuseTheme.accent : .primary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(isGadget ? .subheadline.weight(.semibold) : .subheadline)
+                        .foregroundColor(isGadget ? MuseTheme.accent : .primary)
+                        .lineLimit(1)
+                    if let subtitle = chatSubtitle(sessionID: sessionID) {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundColor(MuseTheme.secondary)
+                            .lineLimit(1)
+                    }
+                }
 
                 Spacer(minLength: 4)
+
+                let unread = model.unreadChatCount(sessionID: sessionID)
+                if unread > 0 {
+                    Text("\(unread)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.red)
+                        .clipShape(Capsule())
+                }
 
                 if isGadget {
                     Text(PalL10n.text("Это устройство"))
@@ -4339,6 +4452,16 @@ private struct MuseChatSwitcherPopover: View {
             )
         }
         .buttonStyle(.plain)
+    }
+
+    private func chatSubtitle(sessionID: String?) -> String? {
+        if let sessionID, let activity = model.otherChatActivity[sessionID], !activity.isEmpty {
+            return activity
+        }
+        guard let item = model.lastChatItem(sessionID: sessionID) else { return nil }
+        let preview = item.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let time = item.createdAt.formatted(date: .omitted, time: .shortened)
+        return preview.isEmpty ? time : "\(time)  \(preview)"
     }
 
     private func actionRow(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
@@ -5608,15 +5731,25 @@ private struct MuseTestFlightCard: View {
 
 private struct ThinkingBubble: View {
     let text: String?
+    var since: Date? = nil
 
     var body: some View {
         HStack {
             HStack(spacing: 10) {
                 ThinkingDots()
-                Text(text?.isEmpty == false ? text! : PalL10n.text("Думает…"))
-                    .font(.subheadline)
-                    .foregroundColor(MuseTheme.secondary)
-                    .lineLimit(2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(text?.isEmpty == false ? text! : PalL10n.text("Думает…"))
+                        .font(.subheadline)
+                        .foregroundColor(MuseTheme.secondary)
+                        .lineLimit(2)
+                    if let since {
+                        TimelineView(.periodic(from: since, by: 1)) { context in
+                            Text("\(max(0, Int(context.date.timeIntervalSince(since))))s")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(MuseTheme.secondary.opacity(0.8))
+                        }
+                    }
+                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)

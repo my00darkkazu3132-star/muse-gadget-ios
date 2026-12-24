@@ -79,6 +79,8 @@ final class MuseChatTimeline {
     }
     /// Content-free notes for the diagnostics log: why a late request was forgotten or a row skipped.
     var onNote: ((String) -> Void)?
+    /// Activity of a chat other than the open one: session ID and text (nil when idle). (kohaku)
+    var onOtherSessionActivity: ((String, String?) -> Void)?
     /// True while Muse's latest status for the current request says it is working on it.
     private(set) var isMuseWorking = false
     var now: () -> Date = Date.init
@@ -188,7 +190,17 @@ final class MuseChatTimeline {
             onNote?("ev:\(name.prefix(40)):p=\(whom):s=\(chat)")
         }
         let targetSession = activeSessionID ?? sessionID
-        if let eventSession, !eventSession.isEmpty, let targetSession, eventSession != targetSession { return [] }
+        if let eventSession, !eventSession.isEmpty, let targetSession, eventSession != targetSession {
+            // Still surface what Muse is doing in that other chat (kohaku).
+            if let name = event["event"] as? String, name == "agent.status" || name == "task.status" {
+                let detail = MuseReplyText.clean(
+                    (payload["activity_text"] as? String) ?? (payload["status_text"] as? String) ?? ""
+                )
+                let busy = Self.isBusy(name: name, payload: payload)
+                onOtherSessionActivity?(eventSession, busy ? (detail.isEmpty ? "…" : detail) : nil)
+            }
+            return []
+        }
         if holding {
             if pending.count < Self.maxPendingEvents { pending.append(event) }
             return []
