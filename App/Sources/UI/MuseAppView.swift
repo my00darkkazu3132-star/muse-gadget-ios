@@ -472,9 +472,9 @@ final class MuseAppModel: ObservableObject {
     }
     /// こはく (fork): read finished chat replies aloud with the home irodori server.
     /// Silent on any failure; never during a live Muse Voice call.
-    @Published var irodoriVoiceEnabled = UserDefaults.standard.object(forKey: KohakuIrodoriVoice.enabledKey) as? Bool ?? true {
+    @Published var irodoriVoiceEnabled = UserDefaults.standard.object(forKey: KohakuIrodoriVoice.chatReadoutKey) as? Bool ?? false {
         didSet {
-            UserDefaults.standard.set(irodoriVoiceEnabled, forKey: KohakuIrodoriVoice.enabledKey)
+            UserDefaults.standard.set(irodoriVoiceEnabled, forKey: KohakuIrodoriVoice.chatReadoutKey)
             if !irodoriVoiceEnabled { KohakuIrodoriVoice.shared.stop() }
         }
     }
@@ -6157,11 +6157,11 @@ private struct MuseSettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     SettingsSectionLabel(title: "こはくの声（irodori）")
                     SettingsToggleRow(
-                        title: "返信をこはくの声で読み上げる",
-                        detail: "自宅のirodoriサーバーで返信を読み上げます。通話中は鳴りません。サーバーに届かないときは無音でスキップします。",
+                        title: "チャット画面で返信を読み上げる",
+                        detail: "デフォルトはオフ。こはく電話では常に声が出ます。オンにするとチャット画面でも自宅のirodoriサーバーで読み上げます。",
                         isOn: $model.irodoriVoiceEnabled
                     )
-                    if model.irodoriVoiceEnabled {
+                    Group {
                         Divider().overlay(MuseTheme.stroke)
                         VStack(alignment: .leading, spacing: 6) {
                             Text("irodoriサーバーのURL")

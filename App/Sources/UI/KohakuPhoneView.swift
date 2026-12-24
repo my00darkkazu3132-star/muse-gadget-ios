@@ -257,11 +257,6 @@ final class KohakuPhoneController: NSObject, ObservableObject {
         awaitingReply = false
         replyCaption = text
         let voice = KohakuIrodoriVoice.shared
-        guard voice.isEnabled else {
-            voice.markHandled(id)
-            phase = .error("読み上げがオフになってるよ。設定の「こはくの声（irodori）」をオンにしてね")
-            return
-        }
         phase = .speaking
         voice.onPlaybackFinished = { [weak self] in
             self?.playbackFinished()

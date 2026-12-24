@@ -41,7 +41,9 @@ final class KohakuIrodoriVoice: NSObject, ObservableObject {
     /// leaves this off and keeps `.playback` / `.spokenAudio`.
     var usesPlayAndRecordForPlayback = false
 
-    static let enabledKey = "kohakuIrodoriEnabled"
+    /// Chat-screen readout only. The phone screen always speaks; this
+    /// separate key defaults OFF so existing installs go quiet in chat.
+    static let chatReadoutKey = "kohakuIrodoriChatReadoutEnabled"
     static let endpointKey = "kohakuIrodoriEndpoint"
     static let defaultEndpoint = "http://192.168.3.101:8021"
 
@@ -49,8 +51,9 @@ final class KohakuIrodoriVoice: NSObject, ObservableObject {
     private static let maxSpokenCharacters = 2000
     private static let maxSentenceCharacters = 120
 
-    var isEnabled: Bool {
-        UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
+    /// Chat-screen readout (default OFF). Phone playback ignores this.
+    var isChatReadoutEnabled: Bool {
+        UserDefaults.standard.object(forKey: Self.chatReadoutKey) as? Bool ?? false
     }
 
     var endpoint: String {
@@ -124,10 +127,6 @@ final class KohakuIrodoriVoice: NSObject, ObservableObject {
     @discardableResult
     private func speakOnMain(id: String, text: String, isTest: Bool) -> Bool {
         guard markHandledOnMain(id) else { return false }
-        guard isEnabled else {
-            if isTest { setStatus("読み上げがオフになってるよ") }
-            return false
-        }
         let spoken = Self.sentences(from: text)
         guard !spoken.isEmpty else {
             if isTest { setStatus("テスト文が空になっちゃった") }
